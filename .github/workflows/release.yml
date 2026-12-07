@@ -8,8 +8,16 @@ on:
         description: 'Stable upstream tag (empty = next missing)'
         type: string
         required: false
+      test_only:
+        description: 'Run only the rail UI test (empty tag = latest stable)'
+        type: boolean
+        default: false
   push:
     branches: [main, master]
+    paths:
+      - 'patches/**'
+      - 'ci/**'
+      - '.github/workflows/release.yml'
 permissions:
   contents: read
 concurrency:
@@ -23,6 +31,7 @@ jobs:
       tag: ${{ steps.pick.outputs.tag }}
       release: ${{ steps.pick.outputs.release }}
       needed: ${{ steps.pick.outputs.needed }}
+      test_only: ${{ steps.pick.outputs.test_only }}
     steps:
       - uses: actions/checkout@v7
       - id: pick
@@ -30,6 +39,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_TAG: ${{ inputs.tag }}
+          TEST_ONLY: ${{ github.event_name == 'push' || inputs.test_only || false }}
 
   rail-test:
     needs: resolve
@@ -40,6 +50,8 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: ${{ vars.RAIL_CARGO_JOBS || '3' }}
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
       TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
@@ -49,9 +61,13 @@ jobs:
           ref: ${{ env.TAG }}
           path: upstream
           persist-credentials: false
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: 'v0.21.0'
       - run: python3 ci/host.py
-      - run: python3 ci/build.py --tag "$TAG" --ui-test-only
-      - uses: actions/upload-artifact@v7
+      - run: python3 ci/build.py --tag "$TAG" --ui-test-only ${{ needs.resolve.outputs.test_only == 'true' && '--skip-source-archive' || '' }}
+      - if: needs.resolve.outputs.test_only == 'false'
+        uses: actions/upload-artifact@v7
         with:
           name: corresponding-source
           path: dist/*.tar.gz
@@ -59,10 +75,10 @@ jobs:
 
   package:
     needs: [resolve, rail-test]
-    if: needs.resolve.outputs.needed == 'true'
+    if: needs.resolve.outputs.needed == 'true' && needs.resolve.outputs.test_only == 'false'
     timeout-minutes: 360
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - { key: LINUX_AMD64, host: ubuntu-22.04, system: linux, arch: amd64 }
@@ -75,6 +91,8 @@ jobs:
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       CARGO_BUILD_JOBS: ${{ vars.RAIL_CARGO_JOBS || '3' }}
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
       RAIL_NATIVE_ARCH: ${{ matrix.arch }}
       MACOSX_DEPLOYMENT_TARGET: '12.0'
       GH_TOKEN: ${{ github.token }}
@@ -101,6 +119,9 @@ jobs:
         run: test "$(go env GOOS)/$(go env GOARCH)" = "$EXPECTED"
         env:
           EXPECTED: ${{ matrix.system }}/${{ matrix.arch }}
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: 'v0.21.0'
       - run: python ci/host.py
       - run: go test ./...
       - if: runner.os == 'Windows'

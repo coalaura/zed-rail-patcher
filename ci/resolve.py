@@ -31,11 +31,11 @@ def version(tag):
     return None
 
 
-def choose(upstream, published, floor, rev, requested):
+def choose(upstream, published, floor, rev, requested, test_only=False):
     if requested:
         if version(requested) is None:
             raise ValueError("Expected a stable vX.Y.Z tag")
-        return requested, f"{requested}-rail.{rev}" not in published
+        return requested, test_only or f"{requested}-rail.{rev}" not in published
     candidates = []
     for item in upstream:
         tag = item["tag_name"]
@@ -45,6 +45,8 @@ def choose(upstream, published, floor, rev, requested):
         if v < floor:
             continue
         candidates.append((v, tag))
+    if test_only:
+        return (max(candidates)[1], True) if candidates else ("", False)
     for _, tag in sorted(candidates):
         if f"{tag}-rail.{rev}" not in published:
             return tag, True
@@ -53,18 +55,28 @@ def choose(upstream, published, floor, rev, requested):
 
 if __name__ == "__main__":
     requested = os.getenv("REQUESTED_TAG", "").strip()
+    test_only = os.getenv("TEST_ONLY", "false").lower() == "true"
     rev = Path("ci/revision").read_text().strip()
     if not rev.isdigit():
         raise ValueError("Invalid patch revision")
-    published = {
-        item["tag_name"]
-        for item in releases(os.environ["GITHUB_REPOSITORY"])
-        if not item["draft"]
-    }
+    published = set()
+    if not test_only:
+        published = {
+            item["tag_name"]
+            for item in releases(os.environ["GITHUB_REPOSITORY"])
+            if not item["draft"]
+        }
     tag, needed = choose(
-        releases("zed-industries/zed"), published, version("v1.31.0"), rev, requested
+        releases("zed-industries/zed"),
+        published,
+        version("v1.31.0"),
+        rev,
+        requested,
+        test_only,
     )
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         print(
-            f"tag={tag}\nrelease={tag}-rail.{rev}\nneeded={str(needed).lower()}", file=f
+            f"tag={tag}\nrelease={tag}-rail.{rev}\nneeded={str(needed).lower()}\n"
+            f"test_only={str(test_only).lower()}",
+            file=f,
         )

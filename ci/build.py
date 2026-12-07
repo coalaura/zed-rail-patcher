@@ -93,7 +93,10 @@ def obtain_source(path, tag):
 @contextlib.contextmanager
 def patched_checkout(source, tag, scratch):
     obtain_source(source, tag)
-    tree = scratch / "zed"
+    # Each Actions job has its own workspace. Reuse its source path across runs
+    # so compiler inputs don't change just because the scratch directory did.
+    parent = scratch.parent if os.getenv("GITHUB_ACTIONS") == "true" else scratch
+    tree = parent / "zed"
     run("git", "worktree", "add", "--detach", tree, tag, cwd=source)
     try:
         run("git", "submodule", "update", "--init", "--recursive", cwd=tree)
@@ -361,6 +364,9 @@ def main():
         "--stock", type=Path, help="official editor file, or original Zed.app on macOS"
     )
     p.add_argument("--ui-test-only", action="store_true")
+    p.add_argument(
+        "--skip-source-archive", action="store_true", help="For UI checks outside a release"
+    )
     args = p.parse_args()
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.tag):
         p.error("expected a stable vX.Y.Z tag")
@@ -404,9 +410,10 @@ def main():
                 result.check_returncode()
                 if not re.search(r"test result: ok\. 1 passed;", result.stdout):
                     raise SystemExit("Rail UI test did not run")
-                archive_source(
-                    tree, ROOT / "dist" / f"zed-{version}-rail-source.tar.gz"
-                )
+                if not args.skip_source_archive:
+                    archive_source(
+                        tree, ROOT / "dist" / f"zed-{version}-rail-source.tar.gz"
+                    )
                 return
             stock = args.stock.resolve() if args.stock else official(args.tag, scratch)
             if not editor(stock).is_file():
