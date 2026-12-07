@@ -6,7 +6,7 @@ jobs:
   go:
     strategy:
       matrix:
-        os: [ubuntu-22.04, windows-2022, macos-15]
+        os: [avrea-ubuntu-22.04-2-vcpu, windows-2022, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
