@@ -210,3 +210,13 @@
      use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
  
      use super::*;
+--- a/crates/settings/src/vscode_import.rs
++++ b/crates/settings/src/vscode_import.rs
+@@ -1052,6 +1052,7 @@
+     fn workspace_settings_content(&self) -> WorkspaceSettingsContent {
+         WorkspaceSettingsContent {
++            activity_bar: None,
+             active_pane_modifiers: self.active_pane_modifiers(),
+             accessible_mode: None,
+             text_rendering_mode: None,
+             use_display_p3: None,
