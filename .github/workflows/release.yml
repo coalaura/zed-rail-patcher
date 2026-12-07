@@ -44,7 +44,7 @@ jobs:
   rail-test:
     needs: resolve
     if: needs.resolve.outputs.needed == 'true'
-    runs-on: ${{ vars.RAIL_TEST_RUNNER || 'ubuntu-22.04' }}
+    runs-on: ${{ vars.RAIL_TEST_RUNNER || 'avrea-ubuntu-22.04-4-vcpu' }}
     timeout-minutes: 360
     env:
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -81,11 +81,11 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { key: LINUX_AMD64, host: ubuntu-22.04, system: linux, arch: amd64 }
-          - { key: LINUX_ARM64, host: ubuntu-22.04-arm, system: linux, arch: arm64 }
+          - { key: LINUX_AMD64, host: avrea-ubuntu-22.04-4-vcpu, system: linux, arch: amd64 }
+          - { key: LINUX_ARM64, host: avrea-ubuntu-24.04-arm-4-vcpu, system: linux, arch: arm64 }
           - { key: MAC_AMD64, host: macos-15-intel, system: darwin, arch: amd64 }
-          - { key: MAC_ARM64, host: macos-26, system: darwin, arch: arm64 }
-          - { key: WINDOWS_AMD64, host: windows-2022, system: windows, arch: amd64 }
+          - { key: MAC_ARM64, host: avrea-macos-26-8-vcpu, system: darwin, arch: arm64 }
+          - { key: WINDOWS_AMD64, host: avrea-windows-2025-4-vcpu, system: windows, arch: amd64 }
           - { key: WINDOWS_ARM64, host: windows-11-arm, system: windows, arch: arm64 }
     runs-on: ${{ vars[format('RAIL_RUNNER_{0}', matrix.key)] || matrix.host }}
     env:
