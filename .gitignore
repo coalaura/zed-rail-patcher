@@ -1,0 +1,5 @@
+/upstream/
+/build/
+/dist/
+/cmd/railpatch/bundle.dat
+__pycache__/

@@ -1,0 +1,212 @@
+--- a/crates/settings_content/src/workspace.rs
++++ b/crates/settings_content/src/workspace.rs
+@@ -12,7 +12,16 @@
+ 
+ #[with_fallible_options]
+ #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
++pub struct ActivityBarSettingsContent {
++    /// Panel keys in display order. Unlisted panels retain their dock order after these.
++    pub button_order: Option<Vec<String>>,
++}
++
++#[with_fallible_options]
++#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
+ pub struct WorkspaceSettingsContent {
++    /// Display preferences for the left dock's panel buttons.
++    pub activity_bar: Option<ActivityBarSettingsContent>,
+     /// Active pane styling settings.
+     pub active_pane_modifiers: Option<ActivePaneModifiers>,
+     /// The text rendering mode to use.
+--- a/crates/workspace/src/dock.rs
++++ b/crates/workspace/src/dock.rs
+@@ -1387,16 +1387,23 @@
+         let dock_position = dock.position;
+ 
+         let (menu_anchor, menu_attach) = match dock.position {
+-            DockPosition::Left => (Anchor::BottomLeft, Anchor::TopLeft),
++            DockPosition::Left => (Anchor::TopLeft, Anchor::TopRight),
+             DockPosition::Bottom | DockPosition::Right => (Anchor::BottomRight, Anchor::TopRight),
+         };
+ 
+         let dock_entity = self.dock.clone();
+         let workspace = dock.workspace.clone();
+-        let mut buttons: Vec<_> = dock
+-            .panel_entries
+-            .iter()
+-            .enumerate()
++        let mut entries: Vec<_> = dock.panel_entries.iter().enumerate().collect();
++        if dock_position == DockPosition::Left
++            && let Some(order) = cx.global::<SettingsStore>().merged_settings().workspace
++                .activity_bar.as_ref().and_then(|bar| bar.button_order.as_ref())
++        {
++            entries.sort_by_key(|(_, entry)| {
++                order.iter().position(|key| key == entry.panel.panel_key()).unwrap_or(usize::MAX)
++            });
++        }
++        let mut buttons: Vec<_> = entries
++            .into_iter()
+             .filter_map(|(i, entry)| {
+                 let icon = entry.panel.icon(window, cx)?;
+                 let icon_tooltip = entry
+@@ -1527,6 +1534,9 @@
+                             // tooltip when panel state changes (e.g., via keyboard shortcut)
+                             let button = IconButton::new((name, is_active_button as u64), icon)
+                                 .icon_size(IconSize::Small)
++                                .when(dock_position == DockPosition::Left, |button| {
++                                    button.size(ui::ButtonSize::Large).width(px(36.)).icon_size(IconSize::Medium)
++                                })
+                                 .toggle_state(is_active_button)
+                                 .tab_index(0isize)
+                                 .aria_label(icon_tooltip)
+@@ -1561,6 +1571,14 @@
+ 
+         let has_buttons = !buttons.is_empty();
+ 
++        if dock_position == DockPosition::Left {
++            return v_flex().id("left-activity-bar").h_full().flex_none()
++                .when(has_buttons, |bar| bar.w(px(44.)).py_1().items_center().gap_1()
++                    .border_r_1().border_color(cx.theme().colors().border)
++                    .bg(cx.theme().colors().panel_background))
++                .overflow_y_scroll().children(buttons).into_any_element();
++        }
++
+         h_flex()
+             .gap_1()
+             .when(
+@@ -1570,9 +1588,7 @@
+                 |this| this.child(Divider::vertical().color(DividerColor::Border)),
+             )
+             .children(buttons)
+-            .when(has_buttons && dock.position == DockPosition::Left, |this| {
+-                this.child(Divider::vertical().color(DividerColor::Border))
+-            })
++            .into_any_element()
+     }
+ }
+ 
+--- /dev/null
++++ b/crates/workspace/src/rail_test.rs
+@@ -0,0 +1,71 @@
++actions!(test_only, [ToggleRailOne, ToggleRailTwo]);
++
++struct RailPanel<const N: u32>(FocusHandle);
++
++impl<const N: u32> EventEmitter<PanelEvent> for RailPanel<N> {}
++impl<const N: u32> Focusable for RailPanel<N> {
++    fn focus_handle(&self, _: &App) -> FocusHandle { self.0.clone() }
++}
++impl<const N: u32> Render for RailPanel<N> {
++    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++        div().track_focus(&self.0)
++    }
++}
++impl<const N: u32> Panel for RailPanel<N> {
++    fn persistent_name() -> &'static str { Self::panel_key() }
++    fn panel_key() -> &'static str { if N == 1 { "RailOne" } else { "RailTwo" } }
++    fn position(&self, _: &Window, _: &App) -> DockPosition { DockPosition::Left }
++    fn position_is_valid(&self, p: DockPosition) -> bool { p == DockPosition::Left }
++    fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
++    fn default_size(&self, _: &Window, _: &App) -> Pixels { px(240.) }
++    fn icon(&self, _: &Window, _: &App) -> Option<ui::IconName> {
++        Some(if N == 1 { ui::IconName::Terminal } else { ui::IconName::FolderOpen })
++    }
++    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> { Some(Self::panel_key()) }
++    fn toggle_action(&self) -> Box<dyn Action> {
++        if N == 1 { ToggleRailOne.boxed_clone() } else { ToggleRailTwo.boxed_clone() }
++    }
++    fn activation_priority(&self) -> u32 { N }
++}
++
++#[gpui::test]
++async fn test_rail_order_and_clicks(cx: &mut TestAppContext) {
++    init_test(cx);
++    cx.update_global(|store: &mut SettingsStore, cx| {
++        store.update_user_settings(cx, |settings| {
++            settings.workspace.activity_bar = Some(settings::ActivityBarSettingsContent {
++                button_order: Some(vec!["Missing".into(), "RailTwo".into()]),
++            });
++        });
++    });
++    let fs = FakeFs::new(cx.executor());
++    let project = Project::test(fs, [], cx).await;
++    let (root, cx) = cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
++    let workspace = root.read_with(cx, |root, _| root.workspace().clone());
++    let (one, two) = workspace.update_in(cx, |ws, window, cx| {
++        ws.register_action(|ws, _: &ToggleRailOne, w, cx| { ws.toggle_panel_focus::<RailPanel<1>>(w, cx); });
++        ws.register_action(|ws, _: &ToggleRailTwo, w, cx| { ws.toggle_panel_focus::<RailPanel<2>>(w, cx); });
++        let one = cx.new(|cx| RailPanel::<1>(cx.focus_handle()));
++        let two = cx.new(|cx| RailPanel::<2>(cx.focus_handle()));
++        ws.add_panel(one.clone(), window, cx);
++        ws.add_panel(two.clone(), window, cx);
++        (one.entity_id(), two.entity_id())
++    });
++    cx.run_until_parked();
++    let top = cx.debug_bounds("ICON-FolderOpen").unwrap().center();
++    let bottom = cx.debug_bounds("ICON-Terminal").unwrap().center();
++    assert!(top.y < bottom.y);
++    assert_eq!(top.x, bottom.x);
++    for (icon, expected) in [("ICON-FolderOpen", Some(two)), ("ICON-Terminal", Some(one)), ("ICON-Terminal", None)] {
++        let point = cx.debug_bounds(icon).unwrap().center();
++        cx.simulate_click(point, Modifiers::none());
++        cx.run_until_parked();
++        workspace.read_with(cx, |ws, cx| {
++            let dock = ws.left_dock.read(cx);
++            assert_eq!(dock.is_open(), expected.is_some());
++            if let Some(id) = expected {
++                assert_eq!(dock.active_panel().unwrap().panel_id(), id);
++            }
++        });
++    }
++}
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -1659,6 +1659,7 @@
+     maximized_pane: Option<WeakEntity<Pane>>,
+     center: PaneGroup,
+     left_dock: Entity<Dock>,
++    left_dock_buttons: Entity<PanelButtons>,
+     bottom_dock: Entity<Dock>,
+     right_dock: Entity<Dock>,
+     panes: Vec<Entity<Pane>>,
+@@ -2048,7 +2049,6 @@
+             .map(|mw| mw.downgrade());
+         let status_bar = cx.new(|cx| {
+             let mut status_bar = StatusBar::new(&center_pane, multi_workspace.clone(), window, cx);
+-            status_bar.add_left_item(left_dock_buttons, window, cx);
+             status_bar.add_right_item(right_dock_buttons, window, cx);
+             status_bar.add_right_item(bottom_dock_buttons, window, cx);
+             status_bar
+@@ -2173,6 +2173,7 @@
+             notifications: Notifications::default(),
+             suppressed_notifications: HashSet::default(),
+             left_dock,
++            left_dock_buttons,
+             bottom_dock,
+             right_dock,
+             _panels_task: None,
+@@ -10596,7 +10597,15 @@
+                                     }
+                                 })
+                             }))
+-                            .children(self.render_notifications(window, cx)),
++                            .children(self.render_notifications(window, cx))
++                            .map(|content| {
++                                h_flex()
++                                    .flex_1()
++                                    .min_h_0()
++                                    .items_stretch()
++                                    .child(self.left_dock_buttons.clone())
++                                    .child(content.min_w_0())
++                            }),
+                     )
+                     .when(self.status_bar_visible(cx), |parent| {
+                         parent.child(self.status_bar.clone())
+@@ -13159,6 +13168,8 @@
+ 
+ #[cfg(test)]
+ mod tests {
++    include!("rail_test.rs");
++
+     use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+ 
+     use super::*;

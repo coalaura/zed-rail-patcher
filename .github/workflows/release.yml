@@ -1,0 +1,148 @@
+name: Stable Zed rail
+on:
+  schedule:
+    - cron: '37 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Stable upstream tag (empty = next missing)'
+        type: string
+        required: false
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+concurrency:
+  group: rail-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      release: ${{ steps.pick.outputs.release }}
+      needed: ${{ steps.pick.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: pick
+        run: python ci/resolve.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+
+  rail-test:
+    needs: resolve
+    if: needs.resolve.outputs.needed == 'true'
+    runs-on: ${{ vars.RAIL_TEST_RUNNER || 'ubuntu-22.04' }}
+    timeout-minutes: 360
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: ${{ vars.RAIL_CARGO_JOBS || '3' }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: zed-industries/zed
+          ref: ${{ env.TAG }}
+          path: upstream
+          persist-credentials: false
+      - run: python3 ci/host.py
+      - run: python3 ci/build.py --tag "$TAG" --ui-test-only
+      - uses: actions/upload-artifact@v7
+        with:
+          name: corresponding-source
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  package:
+    needs: resolve
+    if: needs.resolve.outputs.needed == 'true'
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { key: LINUX_AMD64, host: ubuntu-22.04, system: linux, arch: amd64 }
+          - { key: LINUX_ARM64, host: ubuntu-22.04-arm, system: linux, arch: arm64 }
+          - { key: MAC_AMD64, host: macos-15-intel, system: darwin, arch: amd64 }
+          - { key: MAC_ARM64, host: macos-26, system: darwin, arch: arm64 }
+          - { key: WINDOWS_AMD64, host: windows-2022, system: windows, arch: amd64 }
+          - { key: WINDOWS_ARM64, host: windows-11-arm, system: windows, arch: arm64 }
+    runs-on: ${{ vars[format('RAIL_RUNNER_{0}', matrix.key)] || matrix.host }}
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      CARGO_BUILD_JOBS: ${{ vars.RAIL_CARGO_JOBS || '3' }}
+      RAIL_NATIVE_ARCH: ${{ matrix.arch }}
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      GH_TOKEN: ${{ github.token }}
+      MAC_SIGN_IDENTITY: ${{ vars.RAIL_MAC_SIGN_IDENTITY }}
+      MAC_NOTARY_PROFILE: ${{ vars.RAIL_MAC_NOTARY_PROFILE }}
+      WINDOWS_CERT_SHA1: ${{ vars.RAIL_WINDOWS_CERT_SHA1 }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v7
+        with:
+          repository: zed-industries/zed
+          ref: ${{ env.TAG }}
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.25.x'
+          cache: false
+          architecture: ${{ matrix.arch == 'amd64' && 'x64' || 'arm64' }}
+      - name: Check native runner architecture
+        shell: bash
+        run: test "$(go env GOOS)/$(go env GOARCH)" = "$EXPECTED"
+        env:
+          EXPECTED: ${{ matrix.system }}/${{ matrix.arch }}
+      - run: python ci/host.py
+      - run: go test ./...
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./ci/windows.ps1 -Tag $env:TAG
+      - if: runner.os != 'Windows'
+        run: python3 ci/build.py --tag "$TAG"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-${{ matrix.key }}
+          path: dist/zed-rail-*
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve, rail-test, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ needs.resolve.outputs.release }}
+      ZED_TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the six executables together
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="${ZED_TAG#v}"
+          for arch in amd64 arm64; do
+            for system in linux darwin windows; do
+              ext=''; if [[ "$system" == windows ]]; then ext='.exe'; fi
+              test -s "dist/zed-rail-$v-$system-$arch$ext"
+            done
+          done
+          test -s "dist/zed-$v-rail-source.tar.gz"
+          if ! gh release view "$RELEASE" >/dev/null 2>&1; then
+            gh release create "$RELEASE" --draft --target "$GITHUB_SHA" --title "Zed $v · activity bar" --notes "Quit Zed and run the executable for your OS and architecture. The payload is embedded. The source archive is for rebuilding."
+          fi
+          gh release upload "$RELEASE" dist/* --clobber
+          gh release edit "$RELEASE" --draft=false
