@@ -395,6 +395,9 @@ def main():
                 result = run(
                     "cargo",
                     "test",
+                    # Zed's debug asset loader finds the checkout from the test executable.
+                    "--target-dir",
+                    tree / "target",
                     "--locked",
                     "-p",
                     "workspace",
