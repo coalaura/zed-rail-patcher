@@ -126,6 +126,9 @@ jobs:
       - run: go test ./...
       - if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          # Keep the nested WebRTC headers within MSVC's path limit.
+          CARGO_TARGET_DIR: ${{ runner.temp }}\z
         run: ./ci/windows.ps1 -Tag $env:TAG
       - if: runner.os != 'Windows'
         run: python3 ci/build.py --tag "$TAG"
