@@ -58,7 +58,7 @@ jobs:
           if-no-files-found: error
 
   package:
-    needs: resolve
+    needs: [resolve, rail-test]
     if: needs.resolve.outputs.needed == 'true'
     timeout-minutes: 360
     strategy:

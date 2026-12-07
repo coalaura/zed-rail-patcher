@@ -43,8 +43,8 @@ SUFFIX = ".exe" if SYSTEM == "windows" else ""
 UPSTREAM = "https://github.com/zed-industries/zed"
 
 
-def run(*args, cwd=ROOT, env=None, **kw):
-    return subprocess.run([str(x) for x in args], cwd=cwd, env=env, check=True, **kw)
+def run(*args, cwd=ROOT, env=None, check=True, **kw):
+    return subprocess.run([str(x) for x in args], cwd=cwd, env=env, check=check, **kw)
 
 
 def digest(p):
@@ -379,6 +379,9 @@ def main():
     )
     env.setdefault("CARGO_PROFILE_RELEASE_DEBUG", "0")
     env.setdefault("CARGO_PROFILE_RELEASE_LTO", "false")
+    if SYSTEM == "linux":
+        env.setdefault("CC", "clang")
+        env.setdefault("CXX", "clang++")
     with tempfile.TemporaryDirectory(prefix="rail-", dir=build) as d:
         scratch = Path(d)
         with patched_checkout(args.upstream.resolve(), args.tag, scratch) as tree:
@@ -395,8 +398,10 @@ def main():
                     env=env,
                     stdout=subprocess.PIPE,
                     text=True,
+                    check=False,
                 )
-                print(result.stdout)
+                print(result.stdout, end="", flush=True)
+                result.check_returncode()
                 if not re.search(r"test result: ok\. 1 passed;", result.stdout):
                     raise SystemExit("Rail UI test did not run")
                 archive_source(
