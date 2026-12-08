@@ -17,7 +17,7 @@ func Locate(explicit string) (string, error) {
 			return "", err
 		}
 
-		return filepath.EvalSymlinks(path)
+		return resolveTarget(path)
 	}
 
 	home, err := os.UserHomeDir()
@@ -30,13 +30,21 @@ func Locate(explicit string) (string, error) {
 	found := make([]string, 0, len(paths))
 
 	for _, path := range paths {
-		real, err := filepath.EvalSymlinks(path)
+		real, err := resolveTarget(path)
 		if err != nil || seen[real] {
 			continue
 		}
 
 		info, err := os.Stat(targetEditor(real))
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil && !os.IsNotExist(err) {
+			continue
+		}
+
+		if err == nil && !info.Mode().IsRegular() {
+			continue
+		}
+
+		if os.IsNotExist(err) && !hasAdjacentBackup(real) {
 			continue
 		}
 
@@ -48,10 +56,50 @@ func Locate(explicit string) (string, error) {
 	case 1:
 		return found[0], nil
 	case 0:
-		return "", errors.New("could not find an official Zed install; run again with --target PATH")
+		return "", errors.New("no Zed installation was found in the default locations")
 	default:
-		return "", fmt.Errorf("multiple installations found: %s. Select one with --target PATH", strings.Join(found, ", "))
+		return "", fmt.Errorf("select one of the detected installations: %s", strings.Join(found, ", "))
 	}
+}
+
+// A removed editor can still have an adjacent backup. Resolve its parent
+// while refusing to follow a broken target symlink.
+func resolveTarget(path string) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if !os.IsNotExist(err) {
+		return real, err
+	}
+
+	_, statErr := os.Lstat(path)
+	if !os.IsNotExist(statErr) {
+		return "", err
+	}
+
+	parent, parentErr := filepath.EvalSymlinks(filepath.Dir(path))
+	if parentErr != nil {
+		return "", err
+	}
+
+	target := filepath.Join(parent, filepath.Base(path))
+	if hasAdjacentBackup(target) {
+		return target, nil
+	}
+
+	return "", err
+}
+
+func hasAdjacentBackup(target string) bool {
+	entries, _ := os.ReadDir(filepath.Dir(target))
+	prefix := filepath.Base(target) + ".rail-original-"
+
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), prefix)
+		if ok && len(suffix) == 12 {
+			return true
+		}
+	}
+
+	return false
 }
 
 func candidatePaths(home string) []string {

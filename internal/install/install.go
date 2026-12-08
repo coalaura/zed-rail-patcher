@@ -13,6 +13,21 @@ import (
 type Report func(percent int, message string)
 
 func Run(manifest payload.Manifest, entry *zip.File, target string, restore bool, report Report) error {
+	return run(manifest, entry, Inspection{Target: target}, restore, report)
+}
+
+// RunReviewed binds consent to the target digest and backup shown by the GUI.
+func RunReviewed(manifest payload.Manifest, entry *zip.File, review Inspection, action Action, report Report) error {
+	if action == NoAction || action != review.Action(false) || (action == Restore && review.RestorePoint().Digest == "") {
+		return fmt.Errorf("action is unavailable for this editor")
+	}
+
+	return run(manifest, entry, review, action == Restore, report)
+}
+
+func run(manifest payload.Manifest, entry *zip.File, review Inspection, restore bool, report Report) error {
+	target := review.Target
+
 	if manifest.OS != runtime.GOOS || manifest.Arch != runtime.GOARCH {
 		return fmt.Errorf("this asset targets %s/%s", manifest.OS, manifest.Arch)
 	}
@@ -26,36 +41,95 @@ func Run(manifest payload.Manifest, entry *zip.File, target string, restore bool
 
 	defer release()
 
-	before := manifest.Original
-	after := manifest.Patched
-
-	if restore {
-		before, after = after, before
-	}
-
-	current, err := payload.FileDigest(targetEditor(target))
+	current, err := readCurrent(target)
 	if err != nil {
 		return err
 	}
 
-	if current == after {
-		err = verifyApp(target)
-		if err != nil {
+	targetWasMissing := false
+
+	if current == "" {
+		_, err := os.Lstat(target)
+		targetWasMissing = os.IsNotExist(err)
+
+		if err != nil && !targetWasMissing {
 			return err
 		}
 
+		if err == nil && runtime.GOOS != "darwin" {
+			return fmt.Errorf("cannot restore over an unreadable target at %s", target)
+		}
+	}
+
+	if review.State != Unchecked && current != review.Found {
+		return fmt.Errorf("the editor changed after review; check the installation again")
+	}
+
+	before := manifest.Original
+	after := manifest.Patched
+	backup := backupPath(target, manifest.Original)
+
+	if restore {
+		point := review.RestorePoint()
+		if point.Digest == "" && current == manifest.Original && verifyApp(target) == nil {
+			report(100, "Already in the requested state.")
+
+			return nil
+		}
+
+		if point.Digest == "" {
+			points, problem := verifiedBackups(manifest, target)
+			if len(points) == 0 {
+				if problem != nil {
+					return fmt.Errorf("no verified backup: %w", problem)
+				}
+
+				return fmt.Errorf("no verified original backup for %s", target)
+			}
+
+			if len(points) > 1 && points[0].Digest != manifest.Original {
+				return fmt.Errorf("multiple verified backups found; select the Zed version to restore in the wizard")
+			}
+
+			point = points[0]
+		}
+
+		if len(point.Digest) != 64 || point.Path != backupPath(target, point.Digest) {
+			return fmt.Errorf("invalid restore point")
+		}
+
+		identity, ok := backupIdentity(manifest, target, point.Digest[:12])
+		if !ok || identity != point {
+			return fmt.Errorf("backup identity changed after review; check the installation again")
+		}
+
+		backup = point.Path
+		before = current
+		after = point.Digest
+	}
+
+	if current == after && verifyApp(target) == nil {
 		report(100, "Already in the requested state.")
 
 		return nil
 	}
 
-	if current != before {
-		return fmt.Errorf("this patch requires the exact official %s %s/%s build; installed hash %.12s does not match", manifest.Version, manifest.OS, manifest.Arch, current)
+	if !restore {
+		if current != before {
+			return fmt.Errorf("this patch requires the exact official %s %s/%s build; installed hash %.12s does not match", manifest.Version, manifest.OS, manifest.Arch, current)
+		}
+
+		err := verifyApp(target)
+		if err != nil {
+			return err
+		}
 	}
 
-	err = checkClosed(targetEditor(target))
-	if err != nil {
-		return err
+	if current != "" {
+		err := checkClosed(targetEditor(target))
+		if err != nil {
+			return err
+		}
 	}
 
 	stagingDir, err := os.MkdirTemp(filepath.Dir(target), ".rail-stage-")
@@ -65,14 +139,12 @@ func Run(manifest payload.Manifest, entry *zip.File, target string, restore bool
 
 	defer os.RemoveAll(stagingDir)
 
-	backup := target + ".rail-original-" + manifest.Original[:12]
-
 	var next string
 
 	if restore {
 		report(30, "Verifying original backup.")
 
-		err = match(backup, manifest.Original)
+		err = verifyBackup(backup, after)
 		if err != nil {
 			return err
 		}
@@ -107,21 +179,37 @@ func Run(manifest payload.Manifest, entry *zip.File, target string, restore bool
 		if err != nil {
 			return err
 		}
+
+		err = saveRecord(manifest, backup, stagingDir)
+		if err != nil {
+			return fmt.Errorf("save backup identity: %w", err)
+		}
 	}
 
-	err = checkClosed(targetEditor(target))
+	if current != "" {
+		err := checkClosed(targetEditor(target))
+		if err != nil {
+			return err
+		}
+	}
+
+	now, err := readCurrent(target)
 	if err != nil {
 		return err
 	}
 
-	err = match(target, before)
-	if err != nil {
-		return fmt.Errorf("the installation changed during staging: %w", err)
+	if now != before {
+		return fmt.Errorf("the installation changed during staging; check it again")
 	}
 
 	report(92, "Replacing the verified editor.")
 
-	err = replace(next, target)
+	if targetWasMissing {
+		err = replaceMissing(next, target)
+	} else {
+		err = replace(next, target)
+	}
+
 	if err != nil {
 		return fmt.Errorf("could not replace Zed; quit it and check write access: %w", err)
 	}
@@ -138,7 +226,7 @@ func Run(manifest payload.Manifest, entry *zip.File, target string, restore bool
 func saveBackup(target, backup, stagingDir, expected string) error {
 	_, err := os.Lstat(backup)
 	if err == nil {
-		return match(backup, expected)
+		return verifyBackup(backup, expected)
 	}
 
 	if !os.IsNotExist(err) {

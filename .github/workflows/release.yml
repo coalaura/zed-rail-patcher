@@ -132,11 +132,11 @@ jobs:
         run: ./ci/windows.ps1 -Tag $env:TAG
       - if: runner.os != 'Windows'
         run: python3 ci/build.py --tag "$TAG"
-      - name: Check installer confirmation on Linux
+      - name: Check installer pages on Linux
         if: matrix.key == 'LINUX_AMD64'
         shell: bash
         run: |
-          sudo apt-get install -y xvfb xauth xdotool
+          sudo apt-get install -y libgl1-mesa-dri xvfb xauth xdotool
           xvfb-run -a bash ci/gui-smoke.sh "dist/zed-rail-${TAG#v}-linux-amd64"
       - uses: actions/upload-artifact@v7
         with:
@@ -181,7 +181,7 @@ jobs:
           2. Run it, review the target installation, and confirm. On macOS and Linux, make the file executable first.
           3. Reopen Zed. Set \`activity_bar.icon_size\` in your settings to a value from 12 to 32 (default 16).
 
-          **Upgrading from an earlier rail revision for Zed $v?** Run the old patcher with \`--restore\` before using this one.
+          **Upgrading Rail?** Open this installer, restore the verified original backup, then choose **Review installation** to install this revision.
 
           [Configuration and rollback](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md) · Checksums in \`SHA256SUMS\` · Patched editor source in \`zed-$v-rail-source.tar.gz\`
           EOF

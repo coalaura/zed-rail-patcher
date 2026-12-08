@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
 )
 
 func replace(from, to string) error {
@@ -24,4 +26,9 @@ func checkClosed(path string) error {
 	}
 
 	return nil
+}
+
+// A target appearing after review must not be overwritten during recovery.
+func replaceMissing(from, to string) error {
+	return unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
 }

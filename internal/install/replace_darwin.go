@@ -3,7 +3,13 @@ package install
 /*
 #include <stdio.h>
 #include <stdlib.h>
-static int swap_app(const char *a, const char *b) { return renamex_np(a,b,RENAME_SWAP); }
+static int swap_app(const char *from, const char *to) {
+	return renamex_np(from, to, RENAME_SWAP);
+}
+
+static int publish_app(const char *from, const char *to) {
+	return renamex_np(from, to, RENAME_EXCL);
+}
 */
 import "C"
 import (
@@ -14,12 +20,30 @@ import (
 )
 
 func replace(from, to string) error {
+	return renameApp(from, to, false)
+}
+
+func replaceMissing(from, to string) error {
+	return renameApp(from, to, true)
+}
+
+func renameApp(from, to string, missing bool) error {
 	source := C.CString(from)
 	destination := C.CString(to)
 	defer C.free(unsafe.Pointer(source))
 	defer C.free(unsafe.Pointer(destination))
 
-	result, err := C.swap_app(source, destination)
+	var (
+		result C.int
+		err    error
+	)
+
+	if missing {
+		result, err = C.publish_app(source, destination)
+	} else {
+		result, err = C.swap_app(source, destination)
+	}
+
 	if result != 0 {
 		return err
 	}

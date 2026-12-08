@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Exercise both confirmation paths on a private Xvfb display.
+# Run on a private Xvfb display. Each title is set after the associated Gio frame.
 set -euo pipefail
 
 app=$1
 pid=
 trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi' EXIT
+export LIBGL_ALWAYS_SOFTWARE=1
+unset WAYLAND_DISPLAY
 
-window_id() {
-	timeout 15 xdotool search --sync --onlyvisible --name "$1" | head -1
+window_at() {
+	timeout 25 xdotool search --sync --onlyvisible --name "^Zed Rail — $1$" | head -1
 }
 
 start() {
@@ -15,50 +17,46 @@ start() {
 	pid=$!
 }
 
+click_footer() {
+	local window=$1 side=$2 width height x
+	read -r width height < <(xdotool getwindowgeometry --shell "$window" | awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END{print w,h}')
+	x=62
+
+	if [[ "$side" == right ]]; then
+		x=$((width-74))
+	fi
+
+	xdotool mousemove --window "$window" "$x" "$((height-32))" click 1
+}
+
 finish() {
-	for _ in {1..100}; do
+	for _ in {1..150}; do
 		if ! kill -0 "$pid" 2>/dev/null; then
 			wait "$pid"
 			pid=
+
 			return
 		fi
 
 		sleep 0.1
 	done
 
-	echo "Installer did not exit" >&2
+	echo "Wizard did not close" >&2
 	return 1
 }
 
 start
-review=$(window_id '^Install activity bar\?$')
-xdotool windowfocus --sync "$review" key Return # Cancel is the default.
+click_footer "$(window_at Review)" left
 finish
 
-start --restore
-review=$(window_id '^Restore original editor\?$')
-xdotool windowfocus --sync "$review" key alt+r
-
-for _ in {1..100}; do
-	if ! xdotool search --onlyvisible --name '^Restore original editor\?$' >/dev/null; then
-		break
+for mode in install restore; do
+	if [[ "$mode" == restore ]]; then
+		start --restore
+	else
+		start
 	fi
 
-	sleep 0.1
+	click_footer "$(window_at Review)" right
+	click_footer "$(window_at Finished)" right
+	finish
 done
-
-if xdotool search --onlyvisible --name '^Restore original editor\?$' >/dev/null; then
-	echo "Restore confirmation did not dismiss" >&2
-	exit 1
-fi
-
-main=$(window_id '^Zed activity bar$')
-
-# The Close button becomes available only after the operation finishes.
-for _ in {1..50}; do
-	kill -0 "$pid" 2>/dev/null || break
-	xdotool windowfocus "$main" key alt+c 2>/dev/null || true
-	sleep 0.1
-done
-
-finish

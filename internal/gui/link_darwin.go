@@ -2,12 +2,19 @@ package gui
 
 /*
 #cgo LDFLAGS: -framework Cocoa
+#include <stdlib.h>
+char *rail_pick(void);
 */
 import "C"
+import "unsafe"
 
-import "runtime"
+func pickTarget(_ uintptr) string {
+	path := C.rail_pick()
+	if path == nil {
+		return ""
+	}
 
-// AppKit must be initialized and polled on the process's original main thread.
-func init() {
-	runtime.LockOSThread()
+	defer C.free(unsafe.Pointer(path))
+
+	return C.GoString(path)
 }

@@ -1,122 +1,307 @@
-// Package gui runs the offline installer with native controls on the UI thread.
+// Package gui presents a read-only review before running an installer transaction.
 package gui
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
-	"time"
+
+	"gioui.org/app"
+	"gioui.org/io/system"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+
+	"railpatch/internal/install"
 )
 
-type Review struct {
-	Action  string
-	Version string
-	Target  string
+const (
+	checking page = iota
+	selecting
+	reviewing
+	working
+	finished
+)
+
+type Config struct {
+	Version, Target   string
+	RestoreOnly, Demo bool
+	OpenError         error
+	Inspect           func(string) install.Inspection
+	Execute           func(install.Inspection, install.Action, install.Report) error
 }
 
-type confirmation struct {
-	review Review
-	reply  chan bool
-}
+type page uint8
 
 type update struct {
-	percent int
-	text    string
-	done    bool
-	err     error
+	inspection *install.Inspection
+	path       string
+	picked     bool
+	percent    int
+	message    string
+	done       bool
+	err        error
 }
 
-var ErrCancelled = errors.New("cancelled")
-
-func (review Review) title() string {
-	return review.Action + "?"
+type wizard struct {
+	Config
+	page                                           page
+	inspection                                     install.Inspection
+	action                                         install.Action
+	log                                            []string
+	percent                                        int
+	failure                                        error
+	details, picking, closing                      bool
+	path                                           widget.Editor
+	list                                           widget.List
+	primary, secondary, browse, change, disclosure widget.Clickable
+	backupChoices                                  []widget.Clickable
+	theme                                          *material.Theme
+	window                                         *app.Window
+	owner                                          uintptr
+	updates                                        chan update
+	stopped                                        chan struct{}
+	transaction                                    <-chan error
 }
 
-func (review Review) detail() string {
-	return review.Version + "\n\n" + review.Target
+func (w *wizard) enter(p page) {
+	w.page = p
+	w.details = false
+	w.list.Position = layout.Position{}
 }
 
-func Run(title string, job func(func(int, string), func() string, func(Review) bool) error) int {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	err := openWindow(title)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-
-		return 1
+func (w *wizard) send(u update) {
+	select {
+	case <-w.stopped:
+	case w.updates <- u:
+		w.window.Invalidate()
 	}
+}
 
-	updates := make(chan update)
-	picker := make(chan chan string)
-	reviews := make(chan confirmation)
+func (w *wizard) check(path string) {
+	w.enter(checking)
+	w.failure = nil
 
 	go func() {
-		report := func(percent int, message string) {
-			updates <- update{percent: percent, text: message}
-		}
-
-		choose := func() string {
-			reply := make(chan string)
-			picker <- reply
-
-			return <-reply
-		}
-
-		confirm := func(review Review) bool {
-			reply := make(chan bool)
-			reviews <- confirmation{review: review, reply: reply}
-
-			return <-reply
-		}
-
-		updates <- update{done: true, err: job(report, choose, confirm)}
+		i := w.Inspect(path)
+		w.send(update{inspection: &i})
 	}()
+}
+
+func (w *wizard) apply() {
+	if w.page != reviewing {
+		return
+	}
+
+	action := w.inspection.Action(w.RestoreOnly)
+	if action == install.NoAction {
+		return
+	}
+
+	w.action = action
+	w.log = nil
+	w.percent = 0
+	w.failure = nil
+	w.enter(working)
+	review := w.inspection
+	completed := make(chan error, 1)
+	w.transaction = completed
+
+	go func() {
+		err := w.Execute(review, action, func(percent int, message string) {
+			w.send(update{percent: percent, message: message})
+		})
+
+		completed <- err
+		w.send(update{done: true, err: err})
+	}()
+}
+
+func (w *wizard) receive(u update) {
+	switch {
+	case u.picked:
+		w.picking = false
+
+		if u.path != "" {
+			w.path.SetText(u.path)
+			w.check(u.path)
+		}
+	case u.inspection != nil:
+		w.inspection = *u.inspection
+		w.backupChoices = make([]widget.Clickable, len(w.inspection.Choices))
+
+		if w.inspection.Target != "" {
+			w.path.SetText(w.inspection.Target)
+		}
+
+		if w.inspection.State == install.Unchecked {
+			w.enter(selecting)
+		} else {
+			w.enter(reviewing)
+		}
+	case u.done:
+		w.transaction = nil
+		w.failure = u.err
+		w.enter(finished)
+	case u.message != "":
+		w.log = append(w.log, u.message)
+		w.percent = u.percent
+	}
+}
+
+func (w *wizard) buttons(gtx layout.Context) {
+	if w.page == reviewing {
+		for idx := range w.backupChoices {
+			if w.backupChoices[idx].Clicked(gtx) {
+				w.inspection.Selected = idx
+				w.inspection.Backup = w.inspection.RestorePoint().Path
+			}
+		}
+	}
+
+	if w.disclosure.Clicked(gtx) {
+		w.details = !w.details
+	}
+
+	if w.picking {
+		return
+	}
+
+	if w.change.Clicked(gtx) && w.page == reviewing {
+		w.inspection.Reason = ""
+		w.enter(selecting)
+	}
+
+	if w.browse.Clicked(gtx) && w.page == selecting {
+		w.picking = true
+		owner := w.owner
+
+		go func() {
+			var path string
+
+			w.window.Run(func() {
+				path = pickTarget(owner)
+			})
+
+			w.send(update{picked: true, path: path})
+		}()
+	}
+
+	if w.secondary.Clicked(gtx) {
+		switch w.page {
+		case reviewing, selecting, checking:
+			w.closing = true
+		case finished:
+			if (w.failure != nil || (w.action == install.Restore && !w.RestoreOnly && !w.Demo)) && w.OpenError == nil {
+				w.check(w.inspection.Target)
+			}
+		}
+	}
+
+	if w.primary.Clicked(gtx) {
+		switch w.page {
+		case selecting:
+			w.check(strings.TrimSpace(w.path.Text()))
+		case reviewing:
+			if w.inspection.Action(w.RestoreOnly) == install.NoAction {
+				w.closing = true
+			} else {
+				w.apply()
+			}
+		case finished:
+			w.closing = true
+		}
+	}
+}
+
+func (w *wizard) caption() string {
+	stage := [...]string{"Checking", "Select installation", "Review", "Progress", "Finished"}[w.page]
+	return "Zed Rail — " + stage
+}
+
+func (w *wizard) loop() error {
+	w.window.Option(app.Title("Zed Rail"), app.Size(620, 490), app.MinSize(460, 360))
+
+	if w.OpenError != nil {
+		w.failure = w.OpenError
+		w.enter(finished)
+	} else {
+		w.check(w.Target)
+	}
 
 	var (
-		log     strings.Builder
-		percent int
-		status  int
+		ops   op.Ops
+		title string
 	)
 
-	for windowOpen() {
-		select {
-		case reply := <-picker:
-			reply <- pickTarget()
-		case request := <-reviews:
-			request.reply <- confirmAction(request.review)
-		case event := <-updates:
-			heading := "Preparing"
+	for {
+		switch e := w.window.Event().(type) {
+		case app.DestroyEvent:
+			close(w.stopped)
 
-			switch {
-			case errors.Is(event.err, ErrCancelled):
-				return 0
-			case event.err != nil:
-				status = 1
-				heading = "Could not finish"
-				event.text = event.err.Error()
-			case event.done:
-				percent = 100
-				heading = "Finished"
-			default:
-				percent = event.percent
-				if percent > 5 {
-					heading = "In progress"
+			if w.transaction != nil {
+				// Closing the window must not terminate an in-flight atomic replacement.
+				w.failure = <-w.transaction
+			}
+
+			if e.Err != nil {
+				return e.Err
+			}
+
+			return w.failure
+		case app.ViewEvent:
+			w.owner = nativeView(e)
+		case app.FrameEvent:
+		drain:
+			for {
+				select {
+				case u := <-w.updates:
+					w.receive(u)
+				default:
+					break drain
 				}
 			}
 
-			if event.text != "" {
-				log.WriteString(event.text)
-				log.WriteByte('\n')
+			gtx := app.NewContext(&ops, e)
+			w.buttons(gtx)
+			w.draw(gtx)
+			e.Frame(gtx.Ops)
+
+			next := w.caption()
+			if next != title {
+				title = next
+				w.window.Option(app.Title(title))
 			}
 
-			show(heading, log.String(), percent, event.done)
-		default:
-			time.Sleep(16 * time.Millisecond)
+			if w.closing {
+				w.window.Perform(system.ActionClose)
+			}
 		}
 	}
+}
 
-	return status
+func Run(config Config) {
+	go func() {
+		w := newWizard(config)
+
+		err := w.loop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		os.Exit(0)
+	}()
+
+	app.Main()
+}
+
+func newWizard(config Config) *wizard {
+	w := &wizard{Config: config, theme: newTheme(), window: new(app.Window), updates: make(chan update, 16), stopped: make(chan struct{})}
+	w.path.SingleLine = true
+	w.path.SetText(config.Target)
+	w.list.Axis = layout.Vertical
+
+	return w
 }

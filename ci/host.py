@@ -22,7 +22,7 @@ if sys.platform.startswith("linux"):
             "/usr/local/.ghcup",
         )
     run("bash", "upstream/script/linux")
-    run("sudo", "apt-get", "install", "-y", "libgtk-3-dev")
+    run("sudo", "apt-get", "install", "-y", "libgtk-3-dev", "libwayland-dev", "libx11-xcb-dev", "libxkbcommon-x11-dev", "libegl1-mesa-dev", "libgles2-mesa-dev", "libvulkan-dev")
 elif sys.platform == "darwin":
     apps = sorted(
         Path("/Applications").glob("Xcode_26*.app"),

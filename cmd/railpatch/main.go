@@ -31,23 +31,28 @@ func main() {
 }
 
 func run(_ context.Context, command *cli.Command) error {
-	installation := installer{
-		target:  command.String("target"),
-		restore: command.Bool("restore"),
-		demo:    command.Bool("demo"),
-		bundle:  bundle,
-	}
+	in, err := openInstaller(bundle, command.Bool("demo"), command.Bool("restore"))
 
 	if command.Bool("headless") {
-		return installation.run(func(percent int, message string) {
+		if err != nil {
+			return err
+		}
+
+		return in.headless(command.String("target"), func(percent int, message string) {
 			fmt.Printf("%3d%%  %s\n", percent, message)
-		}, nil, nil)
+		})
 	}
 
-	status := gui.Run("Zed activity bar", installation.run)
-	if status != 0 {
-		return cli.Exit("", status)
+	config := gui.Config{Target: command.String("target"), RestoreOnly: command.Bool("restore"), OpenError: err}
+
+	if err == nil {
+		config.Version = in.manifest.Version
+		config.Demo = in.demo
+		config.Inspect = in.inspect
+		config.Execute = in.execute
 	}
+
+	gui.Run(config)
 
 	return nil
 }
