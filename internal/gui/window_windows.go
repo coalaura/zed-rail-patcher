@@ -7,6 +7,16 @@ import (
 	"unsafe"
 )
 
+const (
+	// rsrc assigns ID 1 to the manifest and ID 2 to the first icon group.
+	windowIconID = 2
+
+	messageBoxOKCancel      = 1
+	messageBoxInformation   = 0x40
+	messageBoxDefaultCancel = 0x100
+	messageBoxOK            = 1
+)
+
 type point struct{ X, Y int32 }
 
 type message struct {
@@ -51,15 +61,16 @@ type openFileName struct {
 }
 
 var (
-	user     = syscall.NewLazyDLL("user32.dll")
-	kernel   = syscall.NewLazyDLL("kernel32.dll")
-	controls = syscall.NewLazyDLL("comctl32.dll")
-	hwnd     uintptr
-	edit     uintptr
-	bar      uintptr
-	button   uintptr
-	alive    bool
-	complete bool
+	user        = syscall.NewLazyDLL("user32.dll")
+	kernel      = syscall.NewLazyDLL("kernel32.dll")
+	controls    = syscall.NewLazyDLL("comctl32.dll")
+	hwnd        uintptr
+	edit        uintptr
+	bar         uintptr
+	statusLabel uintptr
+	button      uintptr
+	alive       bool
+	complete    bool
 )
 
 func callback(window uintptr, message uint32, wparam, lparam uintptr) uintptr {
@@ -93,6 +104,7 @@ func openWindow(title string) error {
 
 	class := windowClass{
 		Instance:   instance,
+		Icon:       proc("LoadIconW", instance, windowIconID),
 		Callback:   syscall.NewCallback(callback),
 		Name:       ptr("ZedRailPatcherWindow"),
 		Cursor:     proc("LoadCursorW", 0, 32512),
@@ -103,7 +115,7 @@ func openWindow(title string) error {
 		return errors.New("could not register window")
 	}
 
-	hwnd = proc("CreateWindowExW", 0, address(class.Name), address(ptr(title)), 0x00ca0000, 0x80000000, 0x80000000, 580, 330, 0, 0, instance, 0)
+	hwnd = proc("CreateWindowExW", 0, address(class.Name), address(ptr(title)), 0x00ca0000, 0x80000000, 0x80000000, 590, 385, 0, 0, instance, 0)
 	if hwnd == 0 {
 		return errors.New("could not create patcher window")
 	}
@@ -112,18 +124,27 @@ func openWindow(title string) error {
 		return proc("CreateWindowExW", 0, address(ptr(class)), address(ptr(label)), 0x50000000|style, left, top, width, height, hwnd, id, instance, 0)
 	}
 
-	bar = child("msctls_progress32", "", 0, 16, 14, 536, 20, 0)
-	edit = child("EDIT", "", 0x00200844, 16, 46, 536, 181, 0)
-	button = child("BUTTON", "Close", 0, 453, 245, 100, 30, 100)
+	heading := child("STATIC", "Zed activity bar", 0, 20, 16, 534, 37, 0)
+	statusLabel = child("STATIC", "Preparing", 0, 21, 64, 534, 24, 0)
+	bar = child("msctls_progress32", "", 0, 20, 94, 534, 12, 0)
+	edit = child("EDIT", "", 0x00A00844, 20, 125, 534, 148, 0)
+	button = child("BUTTON", "Close", 0x00010001, 452, 292, 102, 32, 100)
 
-	if bar == 0 || edit == 0 || button == 0 {
+	if heading == 0 || statusLabel == 0 || bar == 0 || edit == 0 || button == 0 {
 		return errors.New("could not create patcher controls")
 	}
 
-	font, _, _ := syscall.NewLazyDLL("gdi32.dll").NewProc("GetStockObject").Call(17)
+	// These fonts live for the lifetime of the single installer window.
+	setFont := func(control uintptr, family string, height int32, weight uintptr) {
+		font, _, _ := syscall.NewLazyDLL("gdi32.dll").NewProc("CreateFontW").Call(uintptr(height), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, address(ptr(family)))
+		proc("SendMessageW", control, 0x30, font, 1)
+	}
 
-	proc("SendMessageW", edit, 0x30, font, 1)
-	proc("SendMessageW", button, 0x30, font, 1)
+	setFont(heading, "Segoe UI", -26, 600)
+	setFont(statusLabel, "Segoe UI", -16, 400)
+	setFont(edit, "Consolas", -14, 400)
+	proc("SendMessageW", edit, 0xD3, 3, 8|(8<<16)) // EM_SETMARGINS
+	setFont(button, "Segoe UI", -15, 400)
 	proc("EnableWindow", button, 0)
 
 	alive = true
@@ -145,14 +166,18 @@ func windowOpen() bool {
 	return alive
 }
 
-func show(log string, percent int, done bool) {
+func show(heading, log string, percent int, done bool) {
+	proc("SetWindowTextW", statusLabel, address(ptr(heading)))
 	proc("SetWindowTextW", edit, address(ptr(strings.ReplaceAll(log, "\n", "\r\n"))))
+	proc("SendMessageW", edit, 0xB1, ^uintptr(0), ^uintptr(0)) // EM_SETSEL
+	proc("SendMessageW", edit, 0xB7, 0, 0)                     // EM_SCROLLCARET
 	proc("SendMessageW", bar, 0x402, uintptr(percent), 0)
 
 	complete = done
 
 	if done {
 		proc("EnableWindow", button, 1)
+		proc("SetFocus", button)
 	}
 }
 
@@ -168,6 +193,12 @@ func pickTarget() string {
 	}
 
 	return syscall.UTF16ToString(file)
+}
+
+func confirmAction(review Review) bool {
+	// OK/Cancel with Cancel as the default. Dismissing the dialog also cancels.
+	flags := uintptr(messageBoxOKCancel | messageBoxInformation | messageBoxDefaultCancel)
+	return proc("MessageBoxW", hwnd, address(ptr(review.detail())), address(ptr(review.title())), flags) == messageBoxOK
 }
 
 func proc(name string, args ...uintptr) uintptr {

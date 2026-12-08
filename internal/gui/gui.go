@@ -1,7 +1,8 @@
-// Package gui presents the same offline job on each operating system's UI thread.
+// Package gui runs the offline installer with native controls on the UI thread.
 package gui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -9,13 +10,35 @@ import (
 	"time"
 )
 
-type Update struct {
-	Percent int
-	Text    string
-	Done    bool
+type Review struct {
+	Action  string
+	Version string
+	Target  string
 }
 
-func Run(title string, job func(func(int, string), func() string) error) int {
+type confirmation struct {
+	review Review
+	reply  chan bool
+}
+
+type update struct {
+	percent int
+	text    string
+	done    bool
+	err     error
+}
+
+var ErrCancelled = errors.New("cancelled")
+
+func (review Review) title() string {
+	return review.Action + "?"
+}
+
+func (review Review) detail() string {
+	return review.Version + "\n\n" + review.Target
+}
+
+func Run(title string, job func(func(int, string), func() string, func(Review) bool) error) int {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -26,13 +49,13 @@ func Run(title string, job func(func(int, string), func() string) error) int {
 		return 1
 	}
 
-	updates := make(chan Update, 16)
+	updates := make(chan update)
 	picker := make(chan chan string)
-	status := 0
+	reviews := make(chan confirmation)
 
 	go func() {
 		report := func(percent int, message string) {
-			updates <- Update{Percent: percent, Text: message}
+			updates <- update{percent: percent, text: message}
 		}
 
 		choose := func() string {
@@ -42,36 +65,54 @@ func Run(title string, job func(func(int, string), func() string) error) int {
 			return <-reply
 		}
 
-		err := job(report, choose)
-		if err != nil {
-			updates <- Update{Percent: -1, Text: "Could not complete: " + err.Error(), Done: true}
+		confirm := func(review Review) bool {
+			reply := make(chan bool)
+			reviews <- confirmation{review: review, reply: reply}
 
-			return
+			return <-reply
 		}
 
-		updates <- Update{Percent: 100, Text: "Complete. You can close this window.", Done: true}
+		updates <- update{done: true, err: job(report, choose, confirm)}
 	}()
 
 	var (
-		log      strings.Builder
-		progress int
+		log     strings.Builder
+		percent int
+		status  int
 	)
 
 	for windowOpen() {
 		select {
 		case reply := <-picker:
 			reply <- pickTarget()
-		case update := <-updates:
-			if update.Percent >= 0 {
-				progress = update.Percent
-			} else {
+		case request := <-reviews:
+			request.reply <- confirmAction(request.review)
+		case event := <-updates:
+			heading := "Preparing"
+
+			switch {
+			case errors.Is(event.err, ErrCancelled):
+				return 0
+			case event.err != nil:
 				status = 1
+				heading = "Could not finish"
+				event.text = event.err.Error()
+			case event.done:
+				percent = 100
+				heading = "Finished"
+			default:
+				percent = event.percent
+				if percent > 5 {
+					heading = "In progress"
+				}
 			}
 
-			log.WriteString(update.Text)
-			log.WriteByte('\n')
+			if event.text != "" {
+				log.WriteString(event.text)
+				log.WriteByte('\n')
+			}
 
-			show(log.String(), progress, update.Done)
+			show(heading, log.String(), percent, event.done)
 		default:
 			time.Sleep(16 * time.Millisecond)
 		}

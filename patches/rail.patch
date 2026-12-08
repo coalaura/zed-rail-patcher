@@ -1,25 +1,62 @@
+diff --git a/crates/settings/src/vscode_import.rs b/crates/settings/src/vscode_import.rs
+index 60dece0..832e375 100644
+--- a/crates/settings/src/vscode_import.rs
++++ b/crates/settings/src/vscode_import.rs
+@@ -1051,6 +1051,7 @@ impl VsCodeSettings {
+ 
+     fn workspace_settings_content(&self) -> WorkspaceSettingsContent {
+         WorkspaceSettingsContent {
++            activity_bar: None,
+             active_pane_modifiers: self.active_pane_modifiers(),
+             accessible_mode: None,
+             text_rendering_mode: None,
+diff --git a/crates/settings_content/src/workspace.rs b/crates/settings_content/src/workspace.rs
+index ff17532..d0e4eed 100644
 --- a/crates/settings_content/src/workspace.rs
 +++ b/crates/settings_content/src/workspace.rs
-@@ -12,7 +12,16 @@
+@@ -10,9 +10,21 @@ use crate::{
+     ShowIndentGuides, ShowScrollbar, serialize_optional_f32_with_two_decimal_places,
+ };
  
- #[with_fallible_options]
- #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
++#[with_fallible_options]
++#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 +pub struct ActivityBarSettingsContent {
 +    /// Panel keys in display order. Unlisted panels retain their dock order after these.
 +    pub button_order: Option<Vec<String>>,
++    /// Left activity bar icon size in logical pixels at the default UI scale. Default: 16.
++    #[schemars(range(min = 12, max = 32))]
++    pub icon_size: Option<u32>,
 +}
 +
-+#[with_fallible_options]
-+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
+ #[with_fallible_options]
+ #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
  pub struct WorkspaceSettingsContent {
 +    /// Display preferences for the left dock's panel buttons.
 +    pub activity_bar: Option<ActivityBarSettingsContent>,
      /// Active pane styling settings.
      pub active_pane_modifiers: Option<ActivePaneModifiers>,
      /// The text rendering mode to use.
+diff --git a/crates/ui/src/components/button/icon_button.rs b/crates/ui/src/components/button/icon_button.rs
+index 330605f..d59b36f 100644
+--- a/crates/ui/src/components/button/icon_button.rs
++++ b/crates/ui/src/components/button/icon_button.rs
+@@ -50,6 +50,11 @@ impl IconButton {
+         this
+     }
+ 
++    pub fn height(mut self, height: impl Into<DefiniteLength>) -> Self {
++        self.base = self.base.height(height.into());
++        self
++    }
++
+     pub fn shape(mut self, shape: IconButtonShape) -> Self {
+         self.shape = shape;
+         self
+diff --git a/crates/workspace/src/dock.rs b/crates/workspace/src/dock.rs
+index f6b96ad..5d945fd 100644
 --- a/crates/workspace/src/dock.rs
 +++ b/crates/workspace/src/dock.rs
-@@ -1387,16 +1387,23 @@
+@@ -1387,16 +1387,24 @@ impl Render for PanelButtons {
          let dock_position = dock.position;
  
          let (menu_anchor, menu_attach) = match dock.position {
@@ -35,9 +72,10 @@
 -            .iter()
 -            .enumerate()
 +        let mut entries: Vec<_> = dock.panel_entries.iter().enumerate().collect();
++        let activity_bar = cx.global::<SettingsStore>().merged_settings().workspace.activity_bar.as_ref();
++        let icon_px = activity_bar.and_then(|bar| bar.icon_size).unwrap_or(16).clamp(12, 32) as f32;
 +        if dock_position == DockPosition::Left
-+            && let Some(order) = cx.global::<SettingsStore>().merged_settings().workspace
-+                .activity_bar.as_ref().and_then(|bar| bar.button_order.as_ref())
++            && let Some(order) = activity_bar.and_then(|bar| bar.button_order.as_ref())
 +        {
 +            entries.sort_by_key(|(_, entry)| {
 +                order.iter().position(|key| key == entry.panel.panel_key()).unwrap_or(usize::MAX)
@@ -48,23 +86,27 @@
              .filter_map(|(i, entry)| {
                  let icon = entry.panel.icon(window, cx)?;
                  let icon_tooltip = entry
-@@ -1527,6 +1534,9 @@
+@@ -1527,6 +1535,13 @@ impl Render for PanelButtons {
                              // tooltip when panel state changes (e.g., via keyboard shortcut)
                              let button = IconButton::new((name, is_active_button as u64), icon)
                                  .icon_size(IconSize::Small)
 +                                .when(dock_position == DockPosition::Left, |button| {
-+                                    button.size(ui::ButtonSize::Large).width(px(36.)).icon_size(IconSize::Medium)
++                                    button
++                                        .size(ui::ButtonSize::Large)
++                                        .width(ui::rems_from_px(icon_px + 20.))
++                                        .height(ui::rems_from_px(icon_px + 16.))
++                                        .icon_size(IconSize::Custom(ui::rems_from_px(icon_px)))
 +                                })
                                  .toggle_state(is_active_button)
                                  .tab_index(0isize)
                                  .aria_label(icon_tooltip)
-@@ -1561,6 +1571,14 @@
+@@ -1561,6 +1576,14 @@ impl Render for PanelButtons {
  
          let has_buttons = !buttons.is_empty();
  
 +        if dock_position == DockPosition::Left {
 +            return v_flex().id("left-activity-bar").h_full().flex_none()
-+                .when(has_buttons, |bar| bar.w(px(44.)).py_1().items_center().gap_1()
++                .when(has_buttons, |bar| bar.w(ui::rems_from_px(icon_px + 28.)).py_1().items_center().gap_1()
 +                    .border_r_1().border_color(cx.theme().colors().border)
 +                    .bg(cx.theme().colors().panel_background))
 +                .overflow_y_scroll().children(buttons).into_any_element();
@@ -73,7 +115,7 @@
          h_flex()
              .gap_1()
              .when(
-@@ -1570,9 +1588,7 @@
+@@ -1570,9 +1593,7 @@ impl Render for PanelButtons {
                  |this| this.child(Divider::vertical().color(DividerColor::Border)),
              )
              .children(buttons)
@@ -84,9 +126,12 @@
      }
  }
  
+diff --git a/crates/workspace/src/rail_test.rs b/crates/workspace/src/rail_test.rs
+new file mode 100644
+index 0000000..89e6c35
 --- /dev/null
 +++ b/crates/workspace/src/rail_test.rs
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,83 @@
 +actions!(test_only, [ToggleRailOne, ToggleRailTwo]);
 +
 +struct RailPanel<const N: u32>(FocusHandle);
@@ -124,6 +169,7 @@
 +        store.update_user_settings(cx, |settings| {
 +            settings.workspace.activity_bar = Some(settings::ActivityBarSettingsContent {
 +                button_order: Some(vec!["Missing".into(), "RailTwo".into()]),
++                ..Default::default()
 +            });
 +        });
 +    });
@@ -141,6 +187,17 @@
 +        (one.entity_id(), two.entity_id())
 +    });
 +    cx.run_until_parked();
++    let default_size = cx.debug_bounds("ICON-FolderOpen").unwrap().size;
++    cx.update(|_, cx| {
++        SettingsStore::update(cx, |store, cx| {
++            store.update_user_settings(cx, |settings| {
++                settings.workspace.activity_bar.as_mut().unwrap().icon_size = Some(24);
++            });
++        });
++    });
++    cx.run_until_parked();
++    let larger = cx.debug_bounds("ICON-FolderOpen").unwrap().size;
++    assert!(larger.width > default_size.width && larger.height > default_size.height);
 +    let top = cx.debug_bounds("ICON-FolderOpen").unwrap().center();
 +    let bottom = cx.debug_bounds("ICON-Terminal").unwrap().center();
 +    assert!(top.y < bottom.y);
@@ -158,9 +215,11 @@
 +        });
 +    }
 +}
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index d59891d..527844a 100644
 --- a/crates/workspace/src/workspace.rs
 +++ b/crates/workspace/src/workspace.rs
-@@ -1659,6 +1659,7 @@
+@@ -1659,6 +1659,7 @@ pub struct Workspace {
      maximized_pane: Option<WeakEntity<Pane>>,
      center: PaneGroup,
      left_dock: Entity<Dock>,
@@ -168,7 +227,7 @@
      bottom_dock: Entity<Dock>,
      right_dock: Entity<Dock>,
      panes: Vec<Entity<Pane>>,
-@@ -2048,7 +2049,6 @@
+@@ -2048,7 +2049,6 @@ impl Workspace {
              .map(|mw| mw.downgrade());
          let status_bar = cx.new(|cx| {
              let mut status_bar = StatusBar::new(&center_pane, multi_workspace.clone(), window, cx);
@@ -176,7 +235,7 @@
              status_bar.add_right_item(right_dock_buttons, window, cx);
              status_bar.add_right_item(bottom_dock_buttons, window, cx);
              status_bar
-@@ -2173,6 +2173,7 @@
+@@ -2173,6 +2173,7 @@ impl Workspace {
              notifications: Notifications::default(),
              suppressed_notifications: HashSet::default(),
              left_dock,
@@ -184,7 +243,7 @@
              bottom_dock,
              right_dock,
              _panels_task: None,
-@@ -10596,7 +10597,15 @@
+@@ -10596,7 +10597,15 @@ impl Render for Workspace {
                                      }
                                  })
                              }))
@@ -201,7 +260,7 @@
                      )
                      .when(self.status_bar_visible(cx), |parent| {
                          parent.child(self.status_bar.clone())
-@@ -13159,6 +13168,8 @@
+@@ -13159,6 +13168,8 @@ fn load_legacy_panel_size(
  
  #[cfg(test)]
  mod tests {
@@ -210,13 +269,3 @@
      use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
  
      use super::*;
---- a/crates/settings/src/vscode_import.rs
-+++ b/crates/settings/src/vscode_import.rs
-@@ -1052,6 +1052,7 @@
-     fn workspace_settings_content(&self) -> WorkspaceSettingsContent {
-         WorkspaceSettingsContent {
-+            activity_bar: None,
-             active_pane_modifiers: self.active_pane_modifiers(),
-             accessible_mode: None,
-             text_rendering_mode: None,
-             use_display_p3: None,

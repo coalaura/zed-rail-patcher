@@ -132,6 +132,12 @@ jobs:
         run: ./ci/windows.ps1 -Tag $env:TAG
       - if: runner.os != 'Windows'
         run: python3 ci/build.py --tag "$TAG"
+      - name: Check installer confirmation on Linux
+        if: matrix.key == 'LINUX_AMD64'
+        shell: bash
+        run: |
+          sudo apt-get install -y xvfb xauth xdotool
+          xvfb-run -a bash ci/gui-smoke.sh "dist/zed-rail-${TAG#v}-linux-amd64"
       - uses: actions/upload-artifact@v7
         with:
           name: app-${{ matrix.key }}
@@ -165,8 +171,21 @@ jobs:
             done
           done
           test -s "dist/zed-$v-rail-source.tar.gz"
+          (cd dist && sha256sum zed-rail-* "zed-$v-rail-source.tar.gz" > SHA256SUMS)
           if ! gh release view "$RELEASE" >/dev/null 2>&1; then
-            gh release create "$RELEASE" --draft --target "$GITHUB_SHA" --title "Zed $v · activity bar" --notes "Quit Zed and run the executable for your OS and architecture. The payload is embedded. The source archive is for rebuilding."
+            notes="$RUNNER_TEMP/rail-release.md"
+            cat > "$notes" <<EOF
+          A vertical activity bar for Zed $v with configurable icon size and button order.
+
+          1. Quit Zed and download the executable for your OS and editor architecture.
+          2. Run it, review the target installation, and confirm. On macOS and Linux, make the file executable first.
+          3. Reopen Zed. Set \`activity_bar.icon_size\` in your settings to a value from 12 to 32 (default 16).
+
+          **Upgrading from an earlier rail revision for Zed $v?** Run the old patcher with \`--restore\` before using this one.
+
+          [Configuration and rollback](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md) · Checksums in \`SHA256SUMS\` · Patched editor source in \`zed-$v-rail-source.tar.gz\`
+          EOF
+            gh release create "$RELEASE" --draft --target "$GITHUB_SHA" --title "Zed Rail · $RELEASE" --notes-file "$notes"
           fi
           gh release upload "$RELEASE" dist/* --clobber
           gh release edit "$RELEASE" --draft=false
