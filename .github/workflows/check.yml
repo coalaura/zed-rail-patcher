@@ -4,9 +4,12 @@ permissions:
   contents: read
 jobs:
   go:
+    env:
+      GOTOOLCHAIN: local
     strategy:
       matrix:
         os: [avrea-ubuntu-22.04-2-vcpu, avrea-windows-2025-4-vcpu, avrea-macos-26-8-vcpu]
+        go: ['1.26.x', stable]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -18,7 +21,7 @@ jobs:
           "GOCACHEPROG=" >> $env:GITHUB_ENV
           "GOCACHE=$env:RUNNER_TEMP\rail-go-build" >> $env:GITHUB_ENV
       - uses: actions/setup-go@v7
-        with: { go-version: '1.25.x', cache: false }
+        with: { go-version: '${{ matrix.go }}', cache: false }
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev libgl1-mesa-dri xvfb xauth xdotool
       - run: go test ./...
