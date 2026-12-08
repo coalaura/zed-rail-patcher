@@ -109,6 +109,13 @@ jobs:
           ref: ${{ env.TAG }}
           path: upstream
           persist-credentials: false
+      - name: Use a job-local Go build cache on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "GOENV=off" >> $env:GITHUB_ENV
+          "GOCACHEPROG=" >> $env:GITHUB_ENV
+          "GOCACHE=$env:RUNNER_TEMP\rail-go-build" >> $env:GITHUB_ENV
       - uses: actions/setup-go@v7
         with:
           go-version: '1.25.x'
