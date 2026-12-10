@@ -59,3 +59,23 @@ Pushes affecting the rail or release workflow run the UI test. A full dispatch o
 Linux and Windows replace the editor executable. macOS replaces the signed app bundle as a unit. Windows builds are unsigned and macOS builds are ad-hoc signed unless the runner has publisher credentials. The release workflow accepts `RAIL_WINDOWS_CERT_SHA1`, `RAIL_MAC_SIGN_IDENTITY`, and `RAIL_MAC_NOTARY_PROFILE` for signing and notarization.
 
 Independent project. The installer and patch are distributed under [GPL-3.0-or-later](LICENSE). Zed retains its upstream notices.
+
+### Release builders
+
+The UI test and license generation start together. The release generates notices from the patched tag once per OS. Apple Silicon also compiles the Intel editor. An x64 Windows builder with the ARM64 MSVC tools compiles the ARM64 editor. The native Intel Mac and Windows ARM64 runners then verify the editor handoff, sign where configured, and build and exercise the installer. The other four targets compile and package on the same runner.
+
+To try a new tag or builder configuration, dispatch a full verification run. This builds all six installers, regenerates the notices on each native target, compares them byte for byte with the shared files, and skips publication. The installers and source are available as workflow artifacts.
+
+```sh
+gh workflow run release.yml --ref master -f tag=v1.32.0 -f verify_release=true
+```
+
+`RAIL_BUILD_RUNNER_MAC_AMD64` and `RAIL_BUILD_RUNNER_WINDOWS_ARM64` select the cross-build machines. They default to the configured native Mac ARM64 and Windows AMD64 runners. `RAIL_RUNNER_<KEY>` continues to select the native packaging runner. Set `RAIL_CARGO_JOBS_<KEY>` per release target to override `RAIL_CARGO_JOBS`. The shipped defaults use six jobs on the eight-core Mac builder and three elsewhere.
+
+To compare Intel editor compilation on both Mac hosts, supply two distinct stable tags that the current rail patch supports.
+
+```sh
+gh workflow run benchmark-mac.yml --ref master -f tag=v1.32.0 -f previous_tag=v1.31.0
+```
+
+Each host runs two builds with a fresh Cargo target directory. One starts with an empty local compiler cache. The other seeds its own cache with the previous release, then removes the seed's Cargo outputs. Download the four Cargo timing reports and compare the build totals alongside the cache statistics in the job summaries.

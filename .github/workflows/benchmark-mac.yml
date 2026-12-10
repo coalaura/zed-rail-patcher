@@ -1,0 +1,81 @@
+name: Benchmark Intel Mac editor builds
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'Stable Zed tag to measure', type: string, required: true }
+      previous_tag: { description: 'Previous stable tag to seed the compiler cache', type: string, required: true }
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [intel, apple-silicon]
+        cache: [cold, previous]
+    runs-on: ${{ matrix.host == 'intel' && (vars.RAIL_RUNNER_MAC_AMD64 || 'macos-15-intel') || (vars.RAIL_BUILD_RUNNER_MAC_AMD64 || vars.RAIL_RUNNER_MAC_ARM64 || 'avrea-macos-26-8-vcpu') }}
+    timeout-minutes: 360
+    env:
+      TAG: ${{ inputs.tag }}
+      SCCACHE_GHA_ENABLED: 'false'
+      PREVIOUS_TAG: ${{ inputs.previous_tag }}
+      CARGO_BUILD_JOBS: ${{ matrix.host == 'intel' && (vars.RAIL_CARGO_JOBS || '3') || (vars.RAIL_CARGO_JOBS_MAC_AMD64 || vars.RAIL_CARGO_JOBS || '6') }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 ci/host.py
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: 'v0.21.0'
+          disable_annotations: 'true'
+      - name: Isolate the target directory and compiler cache
+        shell: bash
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/rail-bench.XXXXXX")
+          : > "$root/sccache.toml"
+          {
+            echo "SCCACHE_CONF=$root/sccache.toml"
+            echo "BENCH_ROOT=$root"
+            echo "SCCACHE_DIR=$root/cache"
+            echo "SCCACHE_SERVER_UDS=/tmp/rail-$(uuidgen).sock"
+            echo "CARGO_TARGET_DIR=$root/target"
+          } >> "$GITHUB_ENV"
+      - name: Generate this tag's notices before measurement
+        shell: bash
+        run: |
+          CARGO_TARGET_DIR="$BENCH_ROOT/license-target" python3 ci/build.py --tag "$TAG" --upstream "$BENCH_ROOT/source" --licenses-out "$BENCH_ROOT/licenses.md"
+          rm -rf "$BENCH_ROOT/license-target"
+          sccache --start-server
+          sccache --show-stats | grep -F "$SCCACHE_DIR"
+      - name: Seed with the previous release
+        if: matrix.cache == 'previous'
+        env:
+          RUSTC_WRAPPER: sccache
+        shell: bash
+        run: |
+          [[ "$TAG" != "$PREVIOUS_TAG" ]]
+          python3 ci/build.py --tag "$PREVIOUS_TAG" --upstream "$BENCH_ROOT/seed" --arch amd64 --editor-out "$BENCH_ROOT/seed-editor"
+          rm -rf "$CARGO_TARGET_DIR" "$BENCH_ROOT/seed" "$BENCH_ROOT/seed-editor"
+      - name: Compile the Intel editor
+        env:
+          RUSTC_WRAPPER: sccache
+        shell: bash
+        run: |
+          sccache --zero-stats
+          python3 ci/build.py --tag "$TAG" --upstream "$BENCH_ROOT/source" --arch amd64 --licenses "$BENCH_ROOT/licenses.md" --editor-out "$BENCH_ROOT/editor" --timings
+          {
+            echo '```text'
+            sccache --show-stats
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: intel-timing-${{ matrix.host }}-${{ matrix.cache }}
+          path: ${{ env.CARGO_TARGET_DIR }}/cargo-timings/cargo-timing.html
+          if-no-files-found: error
+      - name: Clean benchmark files
+        if: always() && env.BENCH_ROOT != ''
+        shell: bash
+        run: |
+          sccache --stop-server || true
+          rm -rf "$BENCH_ROOT"

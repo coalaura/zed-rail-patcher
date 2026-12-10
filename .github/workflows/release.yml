@@ -12,12 +12,16 @@ on:
         description: 'Run only the rail UI test (empty tag = latest stable)'
         type: boolean
         default: false
+      verify_release:
+        description: 'Build all installers and compare native license notices without publishing'
+        type: boolean
+        default: false
   push:
     branches: [main, master]
     paths:
       - 'patches/**'
       - 'ci/**'
-      - '.github/workflows/release.yml'
+      - '.github/workflows/release*.yml'
 permissions:
   contents: read
 concurrency:
@@ -38,6 +42,7 @@ jobs:
         run: python ci/resolve.py
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFY_RELEASE: ${{ inputs.verify_release }}
           REQUESTED_TAG: ${{ inputs.tag }}
           TEST_ONLY: ${{ github.event_name == 'push' || inputs.test_only || false }}
 
@@ -73,32 +78,21 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  package:
-    needs: [resolve, rail-test]
+  notices:
+    needs: resolve
     if: needs.resolve.outputs.needed == 'true' && needs.resolve.outputs.test_only == 'false'
-    timeout-minutes: 360
     strategy:
-      fail-fast: true
       matrix:
         include:
-          - { key: LINUX_AMD64, host: avrea-ubuntu-22.04-4-vcpu, system: linux, arch: amd64 }
-          - { key: LINUX_ARM64, host: avrea-ubuntu-24.04-arm-4-vcpu, system: linux, arch: arm64 }
-          - { key: MAC_AMD64, host: macos-15-intel, system: darwin, arch: amd64 }
-          - { key: MAC_ARM64, host: avrea-macos-26-8-vcpu, system: darwin, arch: arm64 }
-          - { key: WINDOWS_AMD64, host: avrea-windows-2025-4-vcpu, system: windows, arch: amd64 }
-          - { key: WINDOWS_ARM64, host: windows-11-arm, system: windows, arch: arm64 }
+          - { system: linux, key: LINUX_AMD64, host: avrea-ubuntu-22.04-4-vcpu }
+          - { system: darwin, key: MAC_ARM64, host: avrea-macos-26-8-vcpu }
+          - { system: windows, key: WINDOWS_AMD64, host: avrea-windows-2025-4-vcpu }
     runs-on: ${{ vars[format('RAIL_RUNNER_{0}', matrix.key)] || matrix.host }}
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
-      CARGO_BUILD_JOBS: ${{ vars.RAIL_CARGO_JOBS || '3' }}
+      GH_TOKEN: ${{ github.token }}
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: 'true'
-      RAIL_NATIVE_ARCH: ${{ matrix.arch }}
-      MACOSX_DEPLOYMENT_TARGET: '12.0'
-      GH_TOKEN: ${{ github.token }}
-      MAC_SIGN_IDENTITY: ${{ vars.RAIL_MAC_SIGN_IDENTITY }}
-      MAC_NOTARY_PROFILE: ${{ vars.RAIL_MAC_NOTARY_PROFILE }}
-      WINDOWS_CERT_SHA1: ${{ vars.RAIL_WINDOWS_CERT_SHA1 }}
     steps:
       - uses: actions/checkout@v7
       - if: runner.os == 'Windows'
@@ -109,50 +103,44 @@ jobs:
           ref: ${{ env.TAG }}
           path: upstream
           persist-credentials: false
-      - name: Use a job-local Go build cache on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          "GOENV=off" >> $env:GITHUB_ENV
-          "GOCACHEPROG=" >> $env:GITHUB_ENV
-          "GOCACHE=$env:RUNNER_TEMP\rail-go-build" >> $env:GITHUB_ENV
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: false
-          architecture: ${{ matrix.arch == 'amd64' && 'x64' || 'arm64' }}
-      - name: Check native runner architecture
-        shell: bash
-        run: test "$(go env GOOS)/$(go env GOARCH)" = "$EXPECTED"
-        env:
-          EXPECTED: ${{ matrix.system }}/${{ matrix.arch }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: 'v0.21.0'
-      - run: python ci/host.py
-      - run: go test ./...
-      - if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          # Keep the nested WebRTC headers within MSVC's path limit.
-          CARGO_TARGET_DIR: ${{ runner.temp }}\z
-        run: ./ci/windows.ps1 -Tag $env:TAG
-      - if: runner.os != 'Windows'
-        run: python3 ci/build.py --tag "$TAG"
-      - name: Check installer pages on Linux
-        if: matrix.key == 'LINUX_AMD64'
+      - run: python ci/build.py --tag "$TAG" --licenses-out build/notices/licenses.md
         shell: bash
-        run: |
-          sudo apt-get install -y libgl1-mesa-dri xvfb xauth xdotool
-          xvfb-run -a bash ci/gui-smoke.sh "dist/zed-rail-${TAG#v}-linux-amd64"
       - uses: actions/upload-artifact@v7
         with:
-          name: app-${{ matrix.key }}
-          path: dist/zed-rail-*
+          name: notices-${{ matrix.system }}
+          path: build/notices/licenses.md
           if-no-files-found: error
+          overwrite: true
+
+  package:
+    needs: [resolve, notices]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { key: LINUX_AMD64, host: avrea-ubuntu-22.04-4-vcpu, system: linux, arch: amd64, jobs: '3' }
+          - { key: LINUX_ARM64, host: avrea-ubuntu-24.04-arm-4-vcpu, system: linux, arch: arm64, jobs: '3' }
+          - { key: MAC_AMD64, host: macos-15-intel, system: darwin, arch: amd64, jobs: '6', builder_key: MAC_ARM64, builder: avrea-macos-26-8-vcpu }
+          - { key: MAC_ARM64, host: avrea-macos-26-8-vcpu, system: darwin, arch: arm64, jobs: '6' }
+          - { key: WINDOWS_AMD64, host: avrea-windows-2025-4-vcpu, system: windows, arch: amd64, jobs: '3' }
+          - { key: WINDOWS_ARM64, host: windows-11-arm, system: windows, arch: arm64, jobs: '3', builder_key: WINDOWS_AMD64, builder: avrea-windows-2025-4-vcpu }
+    uses: ./.github/workflows/release-target.yml
+    with:
+      tag: ${{ needs.resolve.outputs.tag }}
+      key: ${{ matrix.key }}
+      system: ${{ matrix.system }}
+      arch: ${{ matrix.arch }}
+      native_runner: ${{ vars[format('RAIL_RUNNER_{0}', matrix.key)] || matrix.host }}
+      cross_runner: ${{ matrix.builder && (vars[format('RAIL_BUILD_RUNNER_{0}', matrix.key)] || vars[format('RAIL_RUNNER_{0}', matrix.builder_key)] || matrix.builder) || '' }}
+      cargo_jobs: ${{ vars[format('RAIL_CARGO_JOBS_{0}', matrix.key)] || vars.RAIL_CARGO_JOBS || matrix.jobs }}
+      verify_licenses: ${{ inputs.verify_release || false }}
 
   publish:
     needs: [resolve, rail-test, package]
+    if: ${{ !inputs.verify_release }}
     runs-on: avrea-ubuntu-latest-2-vcpu
     permissions:
       contents: write
@@ -165,7 +153,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: app-*
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: corresponding-source
+          path: dist
       - name: Publish the six executables together
         shell: bash
         run: |

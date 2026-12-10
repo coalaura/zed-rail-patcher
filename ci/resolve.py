@@ -56,11 +56,14 @@ def choose(upstream, published, floor, rev, requested, test_only=False):
 if __name__ == "__main__":
     requested = os.getenv("REQUESTED_TAG", "").strip()
     test_only = os.getenv("TEST_ONLY", "false").lower() == "true"
+    verify_release = os.getenv("VERIFY_RELEASE", "false").lower() == "true"
+    if test_only and verify_release:
+        raise ValueError("Choose either test_only or verify_release")
     rev = Path("ci/revision").read_text().strip()
     if not rev.isdigit():
         raise ValueError("Invalid patch revision")
     published = set()
-    if not test_only:
+    if not (test_only or verify_release):
         published = {
             item["tag_name"]
             for item in releases(os.environ["GITHUB_REPOSITORY"])
@@ -72,7 +75,7 @@ if __name__ == "__main__":
         version("v1.31.0"),
         rev,
         requested,
-        test_only,
+        test_only or verify_release,
     )
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         print(
