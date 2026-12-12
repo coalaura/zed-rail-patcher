@@ -145,11 +145,12 @@ jobs:
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       RELEASE: ${{ needs.resolve.outputs.release }}
       ZED_TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -160,6 +161,8 @@ jobs:
           name: corresponding-source
           path: dist
       - name: Publish the six executables together
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
